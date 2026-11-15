@@ -1,4 +1,4 @@
-# ObligatorioDevoOPS-2026
+# ObligatorioDevOPS-2026
 
 # Ejercicio 1: reporte de usuarios (Bash)
 
