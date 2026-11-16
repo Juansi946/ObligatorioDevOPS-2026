@@ -25,7 +25,7 @@ def crear_bucket_y_subir_artefactos():
     for ruta in ARTEFACTOS:
         nombre = ruta.split('/')[-1]
         s3.upload_file(ruta, BUCKET, nombre)
-        print(f"Subdio: {nombre}")
+        print(f"Subido: {nombre}")
 
 
 def main():
