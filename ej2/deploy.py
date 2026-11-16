@@ -47,6 +47,36 @@ def crear_security_groups():
     sg_frontend = crear_security_group(SG_FRONTEND, 'HTTP publico hacia Nginx')
     sg_backend = crear_security_group(SG_BACKEND, 'API 8080 solo desde el frontend')
     sg_rds = crear_security_group(SG_RDS, 'PostgreSQL 5432 solo desde el backend')
+
+    ec2.authorize_security_group_ingress(
+        GroupId=sg_frontend,
+        IpPermissions=[{
+            'IpProtocol': 'tcp',
+            'FromPort': 80,
+            'ToPort': 80,
+            'IpRanges': [{'CidrIp': '0.0.0.0/0'}]
+        }]
+    )
+    ec2.authorize_security_group_ingress(
+        GroupId=sg_backend,
+        IpPermissions=[{
+            'IpProtocol': 'tcp',
+            'FromPort': 8080,
+            'ToPort': 8080,
+            'UserIdGroupPairs': [{'GroupId': sg_frontend}]
+        }]
+    )
+    ec2.authorize_security_group_ingress(
+        GroupId=sg_rds,
+        IpPermissions=[{
+            'IpProtocol': 'tcp',
+            'FromPort': 5432,
+            'ToPort': 5432,
+            'UserIdGroupPairs': [{'GroupId': sg_backend}]
+        }]
+    )
+
+    print("Reglas: 80 <- Internet | 8080 <- frontend | 5432 <- backend")
     return sg_frontend, sg_backend, sg_rds
 
 
