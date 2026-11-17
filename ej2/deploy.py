@@ -14,8 +14,13 @@ ARTEFACTOS = [
 
 BUCKET = 'servicedesk-artefactos-obligatorio'
 
+SG_FRONTEND = 'servicedesk-sg-frontend'
+SG_BACKEND = 'servicedesk-sg-backend'
+SG_RDS = 'servicedesk-sg-rds'
+
 
 s3 = boto3.client('s3', region_name=REGION)
+ec2 = boto3.client('ec2', region_name=REGION)
 
 
 def crear_bucket_y_subir_artefactos():
@@ -28,9 +33,57 @@ def crear_bucket_y_subir_artefactos():
         print(f"Subido: {nombre}")
 
 
+def crear_security_group(nombre, descripcion):
+    response = ec2.create_security_group(
+        GroupName=nombre,
+        Description=descripcion
+    )
+    sg_id = response['GroupId']
+    print(f"Security group creado: {nombre} ({sg_id})")
+    return sg_id
+
+
+def crear_security_groups():
+    sg_frontend = crear_security_group(SG_FRONTEND, 'HTTP publico hacia Nginx')
+    sg_backend = crear_security_group(SG_BACKEND, 'API 8080 solo desde el frontend')
+    sg_rds = crear_security_group(SG_RDS, 'PostgreSQL 5432 solo desde el backend')
+
+    ec2.authorize_security_group_ingress(
+        GroupId=sg_frontend,
+        IpPermissions=[{
+            'IpProtocol': 'tcp',
+            'FromPort': 80,
+            'ToPort': 80,
+            'IpRanges': [{'CidrIp': '0.0.0.0/0'}]
+        }]
+    )
+    ec2.authorize_security_group_ingress(
+        GroupId=sg_backend,
+        IpPermissions=[{
+            'IpProtocol': 'tcp',
+            'FromPort': 8080,
+            'ToPort': 8080,
+            'UserIdGroupPairs': [{'GroupId': sg_frontend}]
+        }]
+    )
+    ec2.authorize_security_group_ingress(
+        GroupId=sg_rds,
+        IpPermissions=[{
+            'IpProtocol': 'tcp',
+            'FromPort': 5432,
+            'ToPort': 5432,
+            'UserIdGroupPairs': [{'GroupId': sg_backend}]
+        }]
+    )
+
+    print("Reglas: 80 <- Internet | 8080 <- frontend | 5432 <- backend")
+    return sg_frontend, sg_backend, sg_rds
+
+
 def main():
     print("Despliegue de ServiceDesk")
     crear_bucket_y_subir_artefactos()
+    sg_frontend, sg_backend, sg_rds = crear_security_groups()
 
 
 if __name__ == '__main__':
