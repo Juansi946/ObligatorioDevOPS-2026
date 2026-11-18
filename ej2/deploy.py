@@ -2,21 +2,26 @@
 # deploy.py
 # Despliega ServiceDesk (la app de tickets del Banco Centralis) en AWS con Boto3.
 
+import secrets
+
 import boto3
 
 
 REGION = 'us-east-1'
+
+# Sufijo aleatorio para que los nombres no choquen con recursos que ya existan
+SUFIJO = secrets.token_hex(4)
 
 ARTEFACTOS = [
     'artifacts/servicedesk',
     'artifacts/web.tar.gz',
 ]
 
-BUCKET = 'servicedesk-artefactos-obligatorio'
+BUCKET = f'servicedesk-artefactos-{SUFIJO}'
 
-SG_FRONTEND = 'servicedesk-sg-frontend'
-SG_BACKEND = 'servicedesk-sg-backend'
-SG_RDS = 'servicedesk-sg-rds'
+SG_FRONTEND = f'servicedesk-sg-frontend-{SUFIJO}'
+SG_BACKEND = f'servicedesk-sg-backend-{SUFIJO}'
+SG_RDS = f'servicedesk-sg-rds-{SUFIJO}'
 
 
 s3 = boto3.client('s3', region_name=REGION)
@@ -82,6 +87,7 @@ def crear_security_groups():
 
 def main():
     print("Despliegue de ServiceDesk")
+    print(f"Sufijo de este despliegue: {SUFIJO}")
     crear_bucket_y_subir_artefactos()
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
 
