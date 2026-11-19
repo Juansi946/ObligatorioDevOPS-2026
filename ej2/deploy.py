@@ -121,6 +121,11 @@ def crear_base_de_datos(password, sg_rds):
     )
     print(f"Creando la base {DB_IDENTIFIER}...")
 
+    # Espera a que esté disponible antes de seguir
+    print("Esperando a que la base esté disponible (5 a 10 minutos)...")
+    rds.get_waiter('db_instance_available').wait(DBInstanceIdentifier=DB_IDENTIFIER)
+
+    # El endpoint recién existe cuando la base está disponible
     response = rds.describe_db_instances(DBInstanceIdentifier=DB_IDENTIFIER)
     endpoint = response['DBInstances'][0]['Endpoint']['Address']
     print(f"Base lista. Endpoint: {endpoint}")
