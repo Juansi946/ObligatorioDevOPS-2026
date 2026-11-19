@@ -2,6 +2,7 @@
 # deploy.py
 # Despliega ServiceDesk (la app de tickets del Banco Centralis) en AWS con Boto3.
 
+import os
 import secrets
 
 import boto3
@@ -11,6 +12,8 @@ REGION = 'us-east-1'
 
 # Sufijo aleatorio para que los nombres no choquen con recursos que ya existan
 SUFIJO = secrets.token_hex(4)
+
+VARIABLE_PASSWORD = 'RDS_ADMIN_PASSWORD'
 
 ARTEFACTOS = [
     'artifacts/servicedesk',
@@ -23,9 +26,26 @@ SG_FRONTEND = f'servicedesk-sg-frontend-{SUFIJO}'
 SG_BACKEND = f'servicedesk-sg-backend-{SUFIJO}'
 SG_RDS = f'servicedesk-sg-rds-{SUFIJO}'
 
+DB_IDENTIFIER = f'servicedesk-db-{SUFIJO}'
+DB_NAME = 'servicedesk'
+DB_USER = 'servicedesk_admin'
+DB_INSTANCE_CLASS = 'db.t3.micro'
+DB_ENGINE = 'postgres'
+DB_ENGINE_VERSION = '16'
+DB_STORAGE_GB = 20
+
 
 s3 = boto3.client('s3', region_name=REGION)
 ec2 = boto3.client('ec2', region_name=REGION)
+rds = boto3.client('rds', region_name=REGION)
+
+
+def leer_password():
+    password = os.environ.get(VARIABLE_PASSWORD)
+    if not password:
+        print(f"ERROR: definí la variable de entorno {VARIABLE_PASSWORD}")
+        exit(1)
+    return password
 
 
 def crear_bucket_y_subir_artefactos():
@@ -85,11 +105,35 @@ def crear_security_groups():
     return sg_frontend, sg_backend, sg_rds
 
 
+def crear_base_de_datos(password, sg_rds):
+    rds.create_db_instance(
+        DBInstanceIdentifier=DB_IDENTIFIER,
+        DBInstanceClass=DB_INSTANCE_CLASS,
+        Engine=DB_ENGINE,
+        EngineVersion=DB_ENGINE_VERSION,
+        DBName=DB_NAME,
+        MasterUsername=DB_USER,
+        MasterUserPassword=password,
+        AllocatedStorage=DB_STORAGE_GB,
+        VpcSecurityGroupIds=[sg_rds],
+        PubliclyAccessible=False,
+        BackupRetentionPeriod=0
+    )
+    print(f"Creando la base {DB_IDENTIFIER}...")
+
+    response = rds.describe_db_instances(DBInstanceIdentifier=DB_IDENTIFIER)
+    endpoint = response['DBInstances'][0]['Endpoint']['Address']
+    print(f"Base lista. Endpoint: {endpoint}")
+    return endpoint
+
+
 def main():
     print("Despliegue de ServiceDesk")
     print(f"Sufijo de este despliegue: {SUFIJO}")
     crear_bucket_y_subir_artefactos()
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
+    password = leer_password()
+    endpoint = crear_base_de_datos(password, sg_rds)
 
 
 if __name__ == '__main__':
