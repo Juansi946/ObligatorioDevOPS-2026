@@ -2,6 +2,7 @@
 # deploy.py
 # Despliega ServiceDesk (la app de tickets del Banco Centralis) en AWS con Boto3.
 
+import getpass
 import os
 import secrets
 
@@ -41,10 +42,22 @@ rds = boto3.client('rds', region_name=REGION)
 
 
 def leer_password():
+    # Se busca en la variable de entorno; si no está, se pide sin mostrarla
     password = os.environ.get(VARIABLE_PASSWORD)
     if not password:
-        print(f"ERROR: definí la variable de entorno {VARIABLE_PASSWORD}")
+        password = getpass.getpass("Contraseña para la base de datos: ")
+
+    # Se valida antes de crear nada, para no dejar recursos a medias.
+    # RDS pide 8 caracteres o más y no acepta / @ " ni espacios.
+    # ' $ ` \ tampoco, porque rompen el script de bash o el .env donde se escribe.
+    if len(password) < 8:
+        print("ERROR: la contraseña tiene que tener al menos 8 caracteres")
         exit(1)
+    for caracter in password:
+        if caracter in '/@"\' $`\\':
+            print("ERROR: la contraseña no puede tener / @ \" ' $ ` \\ ni espacios")
+            exit(1)
+    print("Contraseña válida (no se muestra por seguridad)")
     return password
 
 
@@ -135,9 +148,9 @@ def crear_base_de_datos(password, sg_rds):
 def main():
     print("Despliegue de ServiceDesk")
     print(f"Sufijo de este despliegue: {SUFIJO}")
+    password = leer_password()
     crear_bucket_y_subir_artefactos()
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
-    password = leer_password()
     endpoint = crear_base_de_datos(password, sg_rds)
 
 
