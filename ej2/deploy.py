@@ -2,6 +2,7 @@
 # deploy.py
 # Despliega ServiceDesk (la app de tickets del Banco Centralis) en AWS con Boto3.
 
+import getpass
 import os
 import secrets
 
@@ -41,10 +42,10 @@ rds = boto3.client('rds', region_name=REGION)
 
 
 def leer_password():
+    # Se busca en la variable de entorno; si no está, se pide sin mostrarla
     password = os.environ.get(VARIABLE_PASSWORD)
     if not password:
-        print(f"ERROR: definí la variable de entorno {VARIABLE_PASSWORD}")
-        exit(1)
+        password = getpass.getpass("Contraseña para la base de datos: ")
 
     # Se valida antes de crear nada, para no dejar recursos a medias.
     # RDS pide 8 caracteres o más y no acepta / @ " ni espacios.
