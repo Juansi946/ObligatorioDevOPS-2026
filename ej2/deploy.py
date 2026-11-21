@@ -242,7 +242,7 @@ def main():
     endpoint = crear_base_de_datos(password, sg_rds)
     image_id = obtener_ami()
     print(f"AMI obtenida desde SSM: {image_id}")
-    user_data_backend = armar_user_data(USER_DATA_BAKEND, {
+    user_data_backend = armar_user_data(USER_DATA_BACKEND, {
         '<BUCKET>': BUCKET,
         '<REGION>': REGION,
         '<ENDPOINT_RDS>': endpoint,
