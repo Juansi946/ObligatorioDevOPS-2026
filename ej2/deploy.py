@@ -5,6 +5,7 @@
 import getpass
 import os
 import secrets
+import time
 
 import boto3
 
@@ -268,6 +269,39 @@ def crear_instancia(nombre, image_id, sg_id, user_data):
     return instancia
 
 
+def ejecutar_comandos(instance_id, comandos):
+    response = ssm.send_command(
+        InstanceIds=[instance_id],
+        DocumentName='AWS-RunShellScript',
+        Parameters={'commands': comandos}
+    )
+    command_id = response['Command']['CommandId']
+
+    while True:
+        output = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
+        if output['Status'] in ['Success', 'Failed', 'Cancelled', 'TimedOut']:
+            break
+        time.sleep(2)
+
+    if output['Status'] != 'Success':
+        print(f"ERROR ejecutando comandos en {instance_id}: {output['Status']}")
+        print(output['StandardOutputContent'])
+        exit(1)
+    return output['StandardOutputContent']
+
+
+def configurar_backend(backend_id, ip_frontend):
+    comandos = [
+        'set -e',
+        'while [ ! -f /var/lib/servicedesk-backend-ready ]; do sleep 2; done',
+        f"sed -i 's|^FRONTEND_ORIGIN=.*|FRONTEND_ORIGIN=http://{ip_frontend}|' /opt/servicedesk/.env",
+        'sudo systemctl restart servicedesk',
+        'for attempt in $(seq 1 30); do curl --fail --silent http://127.0.0.1:8080/health && exit 0; sleep 2; done; exit 1'
+    ]
+    salida = ejecutar_comandos(backend_id, comandos)
+    print(f"API (backend) responde: {salida.strip()}")
+
+
 def main():
     print("Despliegue de ServiceDesk")
     print(f"Sufijo de este despliegue: {SUFIJO}")
@@ -305,6 +339,7 @@ def main():
     instances = ec2.describe_instances(Filters=[{'Name': 'tag:Name', 'Values': [NOMBRE_FRONTEND]}])
     ip_frontend = instances['Reservations'][0]['Instances'][0]['PublicIpAddress']
     print(f"IP pública del frontend: {ip_frontend}")
+    configurar_backend(backend_id, ip_frontend)
 
 
 if __name__ == '__main__':
