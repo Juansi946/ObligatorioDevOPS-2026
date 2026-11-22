@@ -296,7 +296,14 @@ def main():
     })
     frontend = crear_instancia(NOMBRE_FRONTEND, image_id, sg_frontend, user_data_frontend)
     frontend_id = frontend['InstanceId']
-    ip_frontend = frontend['PublicIpAddress']
+
+    # Espera a que las dos instancias pasen los chequeos de estado
+    print("Esperando a que las instancias estén listas (unos minutos)...")
+    ec2.get_waiter('instance_status_ok').wait(InstanceIds=[backend_id, frontend_id])
+    # La IP pública se asigna después de crearla, por eso se consulta ahora,
+    # buscando la instancia por su tag Name
+    instances = ec2.describe_instances(Filters=[{'Name': 'tag:Name', 'Values': [NOMBRE_FRONTEND]}])
+    ip_frontend = instances['Reservations'][0]['Instances'][0]['PublicIpAddress']
     print(f"IP pública del frontend: {ip_frontend}")
 
 
