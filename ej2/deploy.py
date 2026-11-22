@@ -83,6 +83,41 @@ systemctl enable --now servicedesk
 touch /var/lib/servicedesk-backend-ready
 '''
 
+USER_DATA_FRONTEND = '''#!/bin/bash
+# Descarga del frontend desde el bucket
+aws s3 cp "s3://<BUCKET>/web.tar.gz" /tmp/web.tar.gz --region <REGION>
+
+# Comandos del README de la app (Frontend)
+set -euo pipefail
+dnf install -y nginx
+install -d -m 0755 /var/www/servicedesk
+tar -xzf /tmp/web.tar.gz -C /var/www/servicedesk
+rm -f /etc/nginx/conf.d/*.conf
+cat > /etc/nginx/conf.d/servicedesk.conf <<'EOF'
+server {
+    listen 80 default_server;
+    server_name _;
+    root /var/www/servicedesk;
+    index index.html;
+    client_max_body_size 12m;
+
+    location /api/ {
+        proxy_pass http://<IP_BACKEND>:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location = /health { proxy_pass http://<IP_BACKEND>:8080; }
+    location /docs { proxy_pass http://<IP_BACKEND>:8080; }
+    location / { try_files $uri $uri/ /index.html; }
+}
+EOF
+nginx -t
+systemctl enable --now nginx
+touch /var/lib/servicedesk-frontend-ready
+'''
+
 
 s3 = boto3.client('s3', region_name=REGION)
 ec2 = boto3.client('ec2', region_name=REGION)
@@ -254,6 +289,15 @@ def main():
     backend_id = backend['InstanceId']
     ip_backend = backend['PrivateIpAddress']
     print(f"IP privada del backend: {ip_backend}")
+    user_data_frontend = armar_user_data(USER_DATA_FRONTEND, {
+        '<BUCKET>': BUCKET,
+        '<REGION>': REGION,
+        '<IP_BACKEND>': ip_backend
+    })
+    frontend = crear_instancia(NOMBRE_FRONTEND, image_id, sg_frontend, user_data_frontend)
+    frontend_id = frontend['InstanceId']
+    ip_frontend = frontend['PublicIpAddress']
+    print(f"IP pública del frontend: {ip_frontend}")
 
 
 if __name__ == '__main__':
