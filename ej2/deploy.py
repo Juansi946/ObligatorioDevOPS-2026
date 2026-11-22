@@ -35,10 +35,94 @@ DB_ENGINE = 'postgres'
 DB_ENGINE_VERSION = '16'
 DB_STORAGE_GB = 20
 
+INSTANCE_TYPE = 't3.micro'
+INSTANCE_PROFILE = 'LabInstanceProfile'
+AMI_PARAMETER = '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64'
+NOMBRE_BACKEND = f'servicedesk-backend-{SUFIJO}'
+NOMBRE_FRONTEND = f'servicedesk-frontend-{SUFIJO}'
+
+
+USER_DATA_BACKEND = '''#!/bin/bash
+# Descarga del binario desde el bucket
+aws s3 cp "s3://<BUCKET>/servicedesk" /tmp/servicedesk --region <REGION>
+
+# Comandos del README de la app (Backend)
+set -euo pipefail
+useradd --system --home /opt/servicedesk --shell /sbin/nologin servicedesk || true
+install -d -o servicedesk -g servicedesk -m 0750 /opt/servicedesk/uploads
+install -o servicedesk -g servicedesk -m 0755 /tmp/servicedesk /opt/servicedesk/servicedesk
+jwt_secret=$(openssl rand -hex 32)
+printf '%s\\n' 'DATABASE_URL=host=<ENDPOINT_RDS> user=<RDS_USER> password=<RDS_PASSWORD> dbname=<RDS_DATABASE> port=5432 sslmode=require' "JWT_SECRET=$jwt_secret" 'PORT=8080' 'FRONTEND_ORIGIN=http://<IP_FRONTEND>' > /opt/servicedesk/.env
+chown servicedesk:servicedesk /opt/servicedesk/.env
+chmod 0600 /opt/servicedesk/.env
+cat > /etc/systemd/system/servicedesk.service <<'EOF'
+[Unit]
+Description=ServiceDesk API
+After=network-online.target
+
+[Service]
+User=servicedesk
+Group=servicedesk
+WorkingDirectory=/opt/servicedesk
+EnvironmentFile=/opt/servicedesk/.env
+ExecStart=/opt/servicedesk/servicedesk
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/servicedesk/uploads
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now servicedesk
+
+# Aviso de que terminó (lo espera el chequeo del backend)
+touch /var/lib/servicedesk-backend-ready
+'''
+
+USER_DATA_FRONTEND = '''#!/bin/bash
+# Descarga del frontend desde el bucket
+aws s3 cp "s3://<BUCKET>/web.tar.gz" /tmp/web.tar.gz --region <REGION>
+
+# Comandos del README de la app (Frontend)
+set -euo pipefail
+dnf install -y nginx
+install -d -m 0755 /var/www/servicedesk
+tar -xzf /tmp/web.tar.gz -C /var/www/servicedesk
+rm -f /etc/nginx/conf.d/*.conf
+cat > /etc/nginx/conf.d/servicedesk.conf <<'EOF'
+server {
+    listen 80 default_server;
+    server_name _;
+    root /var/www/servicedesk;
+    index index.html;
+    client_max_body_size 12m;
+
+    location /api/ {
+        proxy_pass http://<IP_BACKEND>:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location = /health { proxy_pass http://<IP_BACKEND>:8080; }
+    location /docs { proxy_pass http://<IP_BACKEND>:8080; }
+    location / { try_files $uri $uri/ /index.html; }
+}
+EOF
+nginx -t
+systemctl enable --now nginx
+touch /var/lib/servicedesk-frontend-ready
+'''
+
 
 s3 = boto3.client('s3', region_name=REGION)
 ec2 = boto3.client('ec2', region_name=REGION)
 rds = boto3.client('rds', region_name=REGION)
+ssm = boto3.client('ssm', region_name=REGION)
 
 
 def leer_password():
@@ -145,6 +229,45 @@ def crear_base_de_datos(password, sg_rds):
     return endpoint
 
 
+def armar_user_data(plantilla, reemplazos):
+    contenido = plantilla
+    for marcador, valor in reemplazos.items():
+        contenido = contenido.replace(marcador, valor)
+
+    if len(contenido) > 16000:
+        print("ERROR: el user data supera el límite de 16 KB")
+        exit(1)
+    return contenido
+
+
+def obtener_ami():
+    parameter = ssm.get_parameter(Name=AMI_PARAMETER)
+    return parameter['Parameter']['Value']
+
+
+def crear_instancia(nombre, image_id, sg_id, user_data):
+    response = ec2.run_instances(
+        ImageId=image_id,
+        MinCount=1,
+        MaxCount=1,
+        InstanceType=INSTANCE_TYPE,
+        SecurityGroupIds=[sg_id],
+        IamInstanceProfile={'Name': INSTANCE_PROFILE},
+        UserData=user_data,
+        TagSpecifications=[
+            {
+                'ResourceType': 'instance',
+                'Tags': [
+                    {'Key': 'Name', 'Value': nombre}
+                ]
+            }
+        ]
+    )
+    instancia = response['Instances'][0]
+    print(f"Instancia {nombre} creada con ID: {instancia['InstanceId']}")
+    return instancia
+
+
 def main():
     print("Despliegue de ServiceDesk")
     print(f"Sufijo de este despliegue: {SUFIJO}")
@@ -152,6 +275,36 @@ def main():
     crear_bucket_y_subir_artefactos()
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
     endpoint = crear_base_de_datos(password, sg_rds)
+    image_id = obtener_ami()
+    print(f"AMI obtenida desde SSM: {image_id}")
+    user_data_backend = armar_user_data(USER_DATA_BACKEND, {
+        '<BUCKET>': BUCKET,
+        '<REGION>': REGION,
+        '<ENDPOINT_RDS>': endpoint,
+        '<RDS_USER>': DB_USER,
+        '<RDS_PASSWORD>': password,
+        '<RDS_DATABASE>': DB_NAME
+    })
+    backend = crear_instancia(NOMBRE_BACKEND, image_id, sg_backend, user_data_backend)
+    backend_id = backend['InstanceId']
+    ip_backend = backend['PrivateIpAddress']
+    print(f"IP privada del backend: {ip_backend}")
+    user_data_frontend = armar_user_data(USER_DATA_FRONTEND, {
+        '<BUCKET>': BUCKET,
+        '<REGION>': REGION,
+        '<IP_BACKEND>': ip_backend
+    })
+    frontend = crear_instancia(NOMBRE_FRONTEND, image_id, sg_frontend, user_data_frontend)
+    frontend_id = frontend['InstanceId']
+
+    # Espera a que las dos instancias pasen los chequeos de estado
+    print("Esperando a que las instancias estén listas (unos minutos)...")
+    ec2.get_waiter('instance_status_ok').wait(InstanceIds=[backend_id, frontend_id])
+    # La IP pública se asigna después de crearla, por eso se consulta ahora,
+    # buscando la instancia por su tag Name
+    instances = ec2.describe_instances(Filters=[{'Name': 'tag:Name', 'Values': [NOMBRE_FRONTEND]}])
+    ip_frontend = instances['Reservations'][0]['Instances'][0]['PublicIpAddress']
+    print(f"IP pública del frontend: {ip_frontend}")
 
 
 if __name__ == '__main__':
