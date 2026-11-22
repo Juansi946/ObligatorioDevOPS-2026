@@ -277,6 +277,8 @@ def ejecutar_comandos(instance_id, comandos):
     )
     command_id = response['Command']['CommandId']
 
+    # Primero espera 2 segundos, porque recién enviado el comando todavía no existe.
+    time.sleep(2)
     while True:
         output = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
         if output['Status'] in ['Success', 'Failed', 'Cancelled', 'TimedOut']:
