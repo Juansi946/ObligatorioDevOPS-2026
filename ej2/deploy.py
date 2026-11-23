@@ -304,6 +304,16 @@ def configurar_backend(backend_id, ip_frontend):
     print(f"API (backend) responde: {salida.strip()}")
 
 
+def verificar_frontend(frontend_id):
+    comandos = [
+        'set -e',
+        'while [ ! -f /var/lib/servicedesk-frontend-ready ]; do sleep 2; done',
+        'curl --fail --silent http://127.0.0.1/health'
+    ]
+    salida = ejecutar_comandos(frontend_id, comandos)
+    print(f"Nginx -> API responde: {salida.strip()}")
+
+
 def main():
     print("Despliegue de ServiceDesk")
     print(f"Sufijo de este despliegue: {SUFIJO}")
@@ -342,6 +352,7 @@ def main():
     ip_frontend = instances['Reservations'][0]['Instances'][0]['PublicIpAddress']
     print(f"IP pública del frontend: {ip_frontend}")
     configurar_backend(backend_id, ip_frontend)
+    verificar_frontend(frontend_id)
 
 
 if __name__ == '__main__':
