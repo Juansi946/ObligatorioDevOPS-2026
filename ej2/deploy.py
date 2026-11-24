@@ -126,6 +126,17 @@ rds = boto3.client('rds', region_name=REGION)
 ssm = boto3.client('ssm', region_name=REGION)
 
 
+def verificar_archivos_app():
+    for ruta in ARTEFACTOS:
+        try:
+            open(ruta).close()
+        except FileNotFoundError:
+            print(f"ERROR: no encuentro {ruta}")
+            print("Ejecutá el script desde la raíz del repositorio (ver README)")
+            exit(1)
+    print("Archivos de la app encontrados: " + ", ".join(ARTEFACTOS))
+
+
 def leer_password():
     # Se busca en la variable de entorno; si no está, se pide sin mostrarla
     password = os.environ.get(VARIABLE_PASSWORD)
@@ -317,6 +328,7 @@ def verificar_frontend(frontend_id):
 def main():
     print("Despliegue de ServiceDesk")
     print(f"Sufijo de este despliegue: {SUFIJO}")
+    verificar_archivos_app()
     password = leer_password()
     crear_bucket_y_subir_artefactos()
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
@@ -353,6 +365,15 @@ def main():
     print(f"IP pública del frontend: {ip_frontend}")
     configurar_backend(backend_id, ip_frontend)
     verificar_frontend(frontend_id)
+
+    print("Despliegue terminado")
+    print(f"Aplicación:    http://{ip_frontend}")
+    print("Abrir con http:// escrito a mano: el sitio no tiene HTTPS.")
+    print(f"Recursos creados (todos con el sufijo {SUFIJO}):")
+    print(f"  Bucket:          {BUCKET}")
+    print(f"  Security groups: {sg_frontend} {sg_backend} {sg_rds}")
+    print(f"  Base de datos:   {DB_IDENTIFIER}")
+    print(f"  Instancias:      {backend_id} (backend) {frontend_id} (frontend)")
 
 
 if __name__ == '__main__':
