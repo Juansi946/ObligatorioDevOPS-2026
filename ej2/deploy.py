@@ -366,6 +366,15 @@ def main():
     configurar_backend(backend_id, ip_frontend)
     verificar_frontend(frontend_id)
 
+    print("Despliegue terminado")
+    print(f"Aplicación:    http://{ip_frontend}")
+    print("Abrir con http:// escrito a mano: el sitio no tiene HTTPS.")
+    print(f"Recursos creados (todos con el sufijo {SUFIJO}):")
+    print(f"  Bucket:          {BUCKET}")
+    print(f"  Security groups: {sg_frontend} {sg_backend} {sg_rds}")
+    print(f"  Base de datos:   {DB_IDENTIFIER}")
+    print(f"  Instancias:      {backend_id} (backend) {frontend_id} (frontend)")
+
 
 if __name__ == '__main__':
     main()
