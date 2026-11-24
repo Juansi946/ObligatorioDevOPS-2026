@@ -126,6 +126,17 @@ rds = boto3.client('rds', region_name=REGION)
 ssm = boto3.client('ssm', region_name=REGION)
 
 
+def verificar_archivos_app():
+    for ruta in ARTEFACTOS:
+        try:
+            open(ruta).close()
+        except FileNotFoundError:
+            print(f"ERROR: no encuentro {ruta}")
+            print("Ejecutá el script desde la raíz del repositorio (ver README)")
+            exit(1)
+    print("Archivos de la app encontrados: " + ", ".join(ARTEFACTOS))
+
+
 def leer_password():
     # Se busca en la variable de entorno; si no está, se pide sin mostrarla
     password = os.environ.get(VARIABLE_PASSWORD)
@@ -317,6 +328,7 @@ def verificar_frontend(frontend_id):
 def main():
     print("Despliegue de ServiceDesk")
     print(f"Sufijo de este despliegue: {SUFIJO}")
+    verificar_archivos_app()
     password = leer_password()
     crear_bucket_y_subir_artefactos()
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
