@@ -8,6 +8,7 @@ import secrets
 import time
 
 import boto3
+from botocore.exceptions import ClientError
 
 
 REGION = 'us-east-1'
@@ -377,4 +378,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except ClientError as e:
+        print(f"Error de AWS: {e}")
+        exit(1)
