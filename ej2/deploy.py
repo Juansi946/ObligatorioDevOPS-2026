@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 # deploy.py
 # Despliega ServiceDesk (la app de tickets del Banco Centralis) en AWS con Boto3.
+#
+#   Internet --80--> EC2 frontend (Nginx) --8080--> EC2 backend (API Go) --5432--> RDS PostgreSQL
+#
+# Los dos archivos de la app (descargados del release de la cátedra) están en
+# la carpeta artifacts/ del repositorio. El script los sube a un bucket S3,
+# desde donde cada instancia los descarga al arrancar.
+#
+# Uso (desde la raíz del repositorio):
+#   python3 ej2/deploy.py
+# La contraseña de la base sale de RDS_ADMIN_PASSWORD o, si no está, se pide por teclado.
 
 import getpass
 import os
@@ -8,40 +18,60 @@ import secrets
 import time
 
 import boto3
+from botocore.exceptions import ClientError
 
+
+# Configuración
+# Todo lo que se puede ajustar está acá.
 
 REGION = 'us-east-1'
 
 # Sufijo aleatorio para que los nombres no choquen con recursos que ya existan
 SUFIJO = secrets.token_hex(4)
 
+# Contraseña de la base
 VARIABLE_PASSWORD = 'RDS_ADMIN_PASSWORD'
 
+# Archivos de la app, en la carpeta artifacts/ de la raíz del repositorio.
+# Las rutas son relativas a esa raíz, que es desde donde se ejecuta el script.
 ARTEFACTOS = [
-    'artifacts/servicedesk',
-    'artifacts/web.tar.gz',
+    'artifacts/servicedesk',     # backend: binario de la API
+    'artifacts/web.tar.gz',      # frontend: archivos de React
 ]
 
+# S3
 BUCKET = f'servicedesk-artefactos-{SUFIJO}'
 
+# Security groups
 SG_FRONTEND = f'servicedesk-sg-frontend-{SUFIJO}'
 SG_BACKEND = f'servicedesk-sg-backend-{SUFIJO}'
 SG_RDS = f'servicedesk-sg-rds-{SUFIJO}'
 
+# RDS
 DB_IDENTIFIER = f'servicedesk-db-{SUFIJO}'
 DB_NAME = 'servicedesk'
 DB_USER = 'servicedesk_admin'
 DB_INSTANCE_CLASS = 'db.t3.micro'
 DB_ENGINE = 'postgres'
-DB_ENGINE_VERSION = '16'
+DB_ENGINE_VERSION = '16'              # la app pide PostgreSQL 16
 DB_STORAGE_GB = 20
 
+# EC2
 INSTANCE_TYPE = 't3.micro'
+# Le da permiso a la instancia para usar SSM y leer el bucket
 INSTANCE_PROFILE = 'LabInstanceProfile'
+# Parámetro público de AWS con la última AMI de Amazon Linux 2023
 AMI_PARAMETER = '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64'
 NOMBRE_BACKEND = f'servicedesk-backend-{SUFIJO}'
 NOMBRE_FRONTEND = f'servicedesk-frontend-{SUFIJO}'
 
+
+# User data de las instancias
+# El bloque del medio de cada uno son los comandos del README de la app
+# ("Comandos para Instalación en Amazon Linux"), con sus marcadores <...>.
+# Antes se agrega la descarga desde S3, que el README da por hecha, y en el
+# backend, después, el archivo que espera el chequeo final.
+# Nota: en Python, \\n se escribe así para que en el script quede \n.
 
 USER_DATA_BACKEND = '''#!/bin/bash
 # Descarga del binario desde el bucket
@@ -120,13 +150,21 @@ touch /var/lib/servicedesk-frontend-ready
 '''
 
 
+# Clientes de AWS, uno por servicio
 s3 = boto3.client('s3', region_name=REGION)
 ec2 = boto3.client('ec2', region_name=REGION)
 rds = boto3.client('rds', region_name=REGION)
 ssm = boto3.client('ssm', region_name=REGION)
 
 
+def titulo(texto):
+    # Encabezado para ver en pantalla en qué paso va
+    print(f"\n=== {texto} ===")
+
+
+# Paso 1: archivos de la app y contraseña de la base
 def verificar_archivos_app():
+    # Comprueba que estén los dos archivos antes de crear nada
     for ruta in ARTEFACTOS:
         try:
             open(ruta).close()
@@ -157,17 +195,22 @@ def leer_password():
     return password
 
 
+# Paso 2: bucket S3 con los archivos de la app
 def crear_bucket_y_subir_artefactos():
+    # El bucket queda privado; las instancias lo leen con LabInstanceProfile
     s3.create_bucket(Bucket=BUCKET)
     print(f"Bucket creado: {BUCKET}")
 
     for ruta in ARTEFACTOS:
+        # En S3 se guarda solo con el nombre del archivo, sin la carpeta
         nombre = ruta.split('/')[-1]
         s3.upload_file(ruta, BUCKET, nombre)
         print(f"Subido: {nombre}")
 
 
+# Paso 3: security groups
 def crear_security_group(nombre, descripcion):
+    # Sin VpcId se crea en la VPC por defecto, la misma que usan EC2 y RDS
     response = ec2.create_security_group(
         GroupName=nombre,
         Description=descripcion
@@ -178,10 +221,12 @@ def crear_security_group(nombre, descripcion):
 
 
 def crear_security_groups():
+    # Uno por capa. Solo el frontend recibe tráfico de Internet.
     sg_frontend = crear_security_group(SG_FRONTEND, 'HTTP publico hacia Nginx')
     sg_backend = crear_security_group(SG_BACKEND, 'API 8080 solo desde el frontend')
     sg_rds = crear_security_group(SG_RDS, 'PostgreSQL 5432 solo desde el backend')
 
+    # Frontend: 80 abierto a todos
     ec2.authorize_security_group_ingress(
         GroupId=sg_frontend,
         IpPermissions=[{
@@ -191,6 +236,7 @@ def crear_security_groups():
             'IpRanges': [{'CidrIp': '0.0.0.0/0'}]
         }]
     )
+    # Backend: 8080 solo desde el security group del frontend
     ec2.authorize_security_group_ingress(
         GroupId=sg_backend,
         IpPermissions=[{
@@ -200,6 +246,7 @@ def crear_security_groups():
             'UserIdGroupPairs': [{'GroupId': sg_frontend}]
         }]
     )
+    # Base: 5432 solo desde el security group del backend
     ec2.authorize_security_group_ingress(
         GroupId=sg_rds,
         IpPermissions=[{
@@ -210,23 +257,25 @@ def crear_security_groups():
         }]
     )
 
+    # El 22 no se abre: a las instancias se entra por SSM
     print("Reglas: 80 <- Internet | 8080 <- frontend | 5432 <- backend")
     return sg_frontend, sg_backend, sg_rds
 
 
+# Paso 4: base de datos RDS
 def crear_base_de_datos(password, sg_rds):
     rds.create_db_instance(
         DBInstanceIdentifier=DB_IDENTIFIER,
         DBInstanceClass=DB_INSTANCE_CLASS,
         Engine=DB_ENGINE,
         EngineVersion=DB_ENGINE_VERSION,
-        DBName=DB_NAME,
+        DBName=DB_NAME,                   # crea la base "servicedesk" adentro
         MasterUsername=DB_USER,
         MasterUserPassword=password,
         AllocatedStorage=DB_STORAGE_GB,
         VpcSecurityGroupIds=[sg_rds],
-        PubliclyAccessible=False,
-        BackupRetentionPeriod=0
+        PubliclyAccessible=False,         # sin IP pública
+        BackupRetentionPeriod=0           # sin backups automáticos
     )
     print(f"Creando la base {DB_IDENTIFIER}...")
 
@@ -241,11 +290,14 @@ def crear_base_de_datos(password, sg_rds):
     return endpoint
 
 
+# Pasos 5 y 6: instancias EC2
 def armar_user_data(plantilla, reemplazos):
+    # Cambia cada marcador <NOMBRE> de la plantilla por su valor
     contenido = plantilla
     for marcador, valor in reemplazos.items():
         contenido = contenido.replace(marcador, valor)
 
+    # AWS no acepta user data de más de 16 KB
     if len(contenido) > 16000:
         print("ERROR: el user data supera el límite de 16 KB")
         exit(1)
@@ -253,6 +305,7 @@ def armar_user_data(plantilla, reemplazos):
 
 
 def obtener_ami():
+    # Última AMI de Amazon Linux 2023, así no queda un ID fijo que después caduque
     parameter = ssm.get_parameter(Name=AMI_PARAMETER)
     return parameter['Parameter']['Value']
 
@@ -275,12 +328,15 @@ def crear_instancia(nombre, image_id, sg_id, user_data):
             }
         ]
     )
+    # Devuelve la instancia entera: de ahí salen el ID y la IP privada
     instancia = response['Instances'][0]
     print(f"Instancia {nombre} creada con ID: {instancia['InstanceId']}")
     return instancia
 
 
+# Paso 7: ajuste final y chequeos por SSM
 def ejecutar_comandos(instance_id, comandos):
+    # Corre comandos de bash en la instancia por SSM (como root, sin SSH)
     response = ssm.send_command(
         InstanceIds=[instance_id],
         DocumentName='AWS-RunShellScript',
@@ -288,6 +344,7 @@ def ejecutar_comandos(instance_id, comandos):
     )
     command_id = response['Command']['CommandId']
 
+    # Espera el resultado: consulta el estado hasta que el comando termine.
     # Primero espera 2 segundos, porque recién enviado el comando todavía no existe.
     time.sleep(2)
     while True:
@@ -304,18 +361,25 @@ def ejecutar_comandos(instance_id, comandos):
 
 
 def configurar_backend(backend_id, ip_frontend):
+    # Cuando se creó el backend todavía no había IP del frontend, así que
+    # FRONTEND_ORIGIN quedó con el marcador. Acá se completa en el .env (CORS),
+    # se reinicia la API y se prueba.
     comandos = [
         'set -e',
+        # espera a que termine el user data
         'while [ ! -f /var/lib/servicedesk-backend-ready ]; do sleep 2; done',
         f"sed -i 's|^FRONTEND_ORIGIN=.*|FRONTEND_ORIGIN=http://{ip_frontend}|' /opt/servicedesk/.env",
         'sudo systemctl restart servicedesk',
+        # hasta 30 intentos, cada 2 segundos
         'for attempt in $(seq 1 30); do curl --fail --silent http://127.0.0.1:8080/health && exit 0; sleep 2; done; exit 1'
     ]
     salida = ejecutar_comandos(backend_id, comandos)
+    # Si responde, también se conectó a la base: la API se cierra si no puede
     print(f"API (backend) responde: {salida.strip()}")
 
 
 def verificar_frontend(frontend_id):
+    # Pide /health a Nginx, que lo pasa al backend: prueba Nginx -> API
     comandos = [
         'set -e',
         'while [ ! -f /var/lib/servicedesk-frontend-ready ]; do sleep 2; done',
@@ -325,16 +389,30 @@ def verificar_frontend(frontend_id):
     print(f"Nginx -> API responde: {salida.strip()}")
 
 
+# Programa principal
 def main():
-    print("Despliegue de ServiceDesk")
+    print(f"Despliegue de ServiceDesk - Banco Centralis (región {REGION})")
+    # El sufijo va en el nombre de todos los recursos de esta ejecución (sirve para borrarlos)
     print(f"Sufijo de este despliegue: {SUFIJO}")
+
+    titulo("Paso 1: archivos de la app y contraseña de la base")
     verificar_archivos_app()
     password = leer_password()
+
+    titulo("Paso 2: bucket S3 y artefactos")
     crear_bucket_y_subir_artefactos()
+
+    titulo("Paso 3: security groups")
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
+
+    titulo("Paso 4: base de datos RDS PostgreSQL")
     endpoint = crear_base_de_datos(password, sg_rds)
+
+    titulo("Paso 5: instancia EC2 del backend")
     image_id = obtener_ami()
     print(f"AMI obtenida desde SSM: {image_id}")
+    # Va primero porque el frontend necesita su IP privada.
+    # <IP_FRONTEND> no se reemplaza todavía: se completa en el paso 7.
     user_data_backend = armar_user_data(USER_DATA_BACKEND, {
         '<BUCKET>': BUCKET,
         '<REGION>': REGION,
@@ -347,6 +425,8 @@ def main():
     backend_id = backend['InstanceId']
     ip_backend = backend['PrivateIpAddress']
     print(f"IP privada del backend: {ip_backend}")
+
+    titulo("Paso 6: instancia EC2 del frontend")
     user_data_frontend = armar_user_data(USER_DATA_FRONTEND, {
         '<BUCKET>': BUCKET,
         '<REGION>': REGION,
@@ -363,10 +443,12 @@ def main():
     instances = ec2.describe_instances(Filters=[{'Name': 'tag:Name', 'Values': [NOMBRE_FRONTEND]}])
     ip_frontend = instances['Reservations'][0]['Instances'][0]['PublicIpAddress']
     print(f"IP pública del frontend: {ip_frontend}")
+
+    titulo("Paso 7: ajuste final y chequeos")
     configurar_backend(backend_id, ip_frontend)
     verificar_frontend(frontend_id)
 
-    print("Despliegue terminado")
+    titulo("Despliegue terminado")
     print(f"Aplicación:    http://{ip_frontend}")
     print("Abrir con http:// escrito a mano: el sitio no tiene HTTPS.")
     print(f"Recursos creados (todos con el sufijo {SUFIJO}):")
@@ -376,5 +458,11 @@ def main():
     print(f"  Instancias:      {backend_id} (backend) {frontend_id} (frontend)")
 
 
+# Si AWS devuelve un error (credenciales vencidas, permisos...), se muestra
+# y el script termina con código 1
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except ClientError as e:
+        print(f"Error de AWS: {e}")
+        exit(1)
