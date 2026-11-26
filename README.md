@@ -109,6 +109,7 @@ Decisiones:
 
 ## Captura de una ejecución exitosa
 
+![Ejecución exitosa del ejercicio 1](docs/img/ej1_ok.png)
 
 # Ejercicio 2: despliegue en AWS (Python + Boto3)
 
