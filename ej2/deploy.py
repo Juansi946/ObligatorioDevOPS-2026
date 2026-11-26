@@ -127,6 +127,11 @@ rds = boto3.client('rds', region_name=REGION)
 ssm = boto3.client('ssm', region_name=REGION)
 
 
+def titulo(texto):
+    print(f"\n=== {texto} ===")
+
+
+# Paso 1: archivos de la app y contraseña de la base
 def verificar_archivos_app():
     for ruta in ARTEFACTOS:
         try:
@@ -158,6 +163,7 @@ def leer_password():
     return password
 
 
+# Paso 2: bucket S3 con los archivos de la app
 def crear_bucket_y_subir_artefactos():
     s3.create_bucket(Bucket=BUCKET)
     print(f"Bucket creado: {BUCKET}")
@@ -168,6 +174,7 @@ def crear_bucket_y_subir_artefactos():
         print(f"Subido: {nombre}")
 
 
+# Paso 3: security groups
 def crear_security_group(nombre, descripcion):
     response = ec2.create_security_group(
         GroupName=nombre,
@@ -215,6 +222,7 @@ def crear_security_groups():
     return sg_frontend, sg_backend, sg_rds
 
 
+# Paso 4: base de datos RDS
 def crear_base_de_datos(password, sg_rds):
     rds.create_db_instance(
         DBInstanceIdentifier=DB_IDENTIFIER,
@@ -242,6 +250,7 @@ def crear_base_de_datos(password, sg_rds):
     return endpoint
 
 
+# Pasos 5 y 6: instancias EC2
 def armar_user_data(plantilla, reemplazos):
     contenido = plantilla
     for marcador, valor in reemplazos.items():
@@ -281,6 +290,7 @@ def crear_instancia(nombre, image_id, sg_id, user_data):
     return instancia
 
 
+# Paso 7: ajuste final y chequeos por SSM
 def ejecutar_comandos(instance_id, comandos):
     response = ssm.send_command(
         InstanceIds=[instance_id],
@@ -327,13 +337,23 @@ def verificar_frontend(frontend_id):
 
 
 def main():
-    print("Despliegue de ServiceDesk")
+    print(f"Despliegue de ServiceDesk - Banco Centralis (región {REGION})")
     print(f"Sufijo de este despliegue: {SUFIJO}")
+
+    titulo("Paso 1: archivos de la app y contraseña de la base")
     verificar_archivos_app()
     password = leer_password()
+
+    titulo("Paso 2: bucket S3 y artefactos")
     crear_bucket_y_subir_artefactos()
+
+    titulo("Paso 3: security groups")
     sg_frontend, sg_backend, sg_rds = crear_security_groups()
+
+    titulo("Paso 4: base de datos RDS PostgreSQL")
     endpoint = crear_base_de_datos(password, sg_rds)
+
+    titulo("Paso 5: instancia EC2 del backend")
     image_id = obtener_ami()
     print(f"AMI obtenida desde SSM: {image_id}")
     user_data_backend = armar_user_data(USER_DATA_BACKEND, {
@@ -348,6 +368,8 @@ def main():
     backend_id = backend['InstanceId']
     ip_backend = backend['PrivateIpAddress']
     print(f"IP privada del backend: {ip_backend}")
+
+    titulo("Paso 6: instancia EC2 del frontend")
     user_data_frontend = armar_user_data(USER_DATA_FRONTEND, {
         '<BUCKET>': BUCKET,
         '<REGION>': REGION,
@@ -364,10 +386,12 @@ def main():
     instances = ec2.describe_instances(Filters=[{'Name': 'tag:Name', 'Values': [NOMBRE_FRONTEND]}])
     ip_frontend = instances['Reservations'][0]['Instances'][0]['PublicIpAddress']
     print(f"IP pública del frontend: {ip_frontend}")
+
+    titulo("Paso 7: ajuste final y chequeos")
     configurar_backend(backend_id, ip_frontend)
     verificar_frontend(frontend_id)
 
-    print("Despliegue terminado")
+    titulo("Despliegue terminado")
     print(f"Aplicación:    http://{ip_frontend}")
     print("Abrir con http:// escrito a mano: el sitio no tiene HTTPS.")
     print(f"Recursos creados (todos con el sufijo {SUFIJO}):")
