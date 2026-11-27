@@ -15,10 +15,9 @@
 import getpass
 import os
 import secrets
-import time
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, WaiterError
 
 
 # Configuración
@@ -344,14 +343,14 @@ def ejecutar_comandos(instance_id, comandos):
     )
     command_id = response['Command']['CommandId']
 
-    # Espera el resultado: consulta el estado hasta que el comando termine.
-    # Primero espera 2 segundos, porque recién enviado el comando todavía no existe.
-    time.sleep(2)
-    while True:
-        output = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
-        if output['Status'] in ['Success', 'Failed', 'Cancelled', 'TimedOut']:
-            break
-        time.sleep(2)
+    # Espera a que el comando termine (waiter de SSM, como en el ejercicio 6).
+    # Si falla, el waiter corta con WaiterError; igual se lee el resultado
+    # para mostrar el estado y la salida.
+    try:
+        ssm.get_waiter('command_executed').wait(CommandId=command_id, InstanceId=instance_id)
+    except WaiterError:
+        pass
+    output = ssm.get_command_invocation(CommandId=command_id, InstanceId=instance_id)
 
     if output['Status'] != 'Success':
         print(f"ERROR ejecutando comandos en {instance_id}: {output['Status']}")
